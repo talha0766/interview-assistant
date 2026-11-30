@@ -1,0 +1,30 @@
+# Your interview recordings, transcripts, reviews and answers (personal — never upload)
+sessions/
+
+# Recorded mock interviews and replay results (folders named like 20261104-161622)
+[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]/
+*.wav
+*.mp3
+*.m4a
+*.mov
+*.mp4
+
+# Keys and settings, in case a copy ends up in this folder
+# (the app keeps them in your home folder: ~/.tab_assistant_config.json)
+.tab_assistant_config.json
+.tab_assistant_profile.json
+.env
+*.key
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# macOS and zip leftovers
+.DS_Store
+__MACOSX/
+*.zip
+
+.vscode/

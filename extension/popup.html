@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Tab Q&A Assistant</title>
+<style>
+  :root {
+    --bg: #0f0f1a;
+    --surface: #1a1a2e;
+    --border: #2a2a4a;
+    --accent: #6366f1;
+    --green: #34d399;
+    --red: #f87171;
+    --yellow: #fbbf24;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    width: 300px;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+  }
+
+  header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 16px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .logo { font-size: 20px; }
+  .title { font-size: 14px; font-weight: 600; }
+  .subtitle { font-size: 11px; color: var(--muted); }
+
+  .section { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+
+  /* Status row */
+  .status-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
+  .dot.on  { background: var(--green); animation: pulse .9s infinite; }
+  .dot.warn{ background: var(--yellow); }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+  .status-text { flex: 1; color: var(--muted); }
+  .status-text.active { color: var(--text); }
+
+  /* Tab name */
+  .tab-name {
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 5px 10px;
+    margin-top: 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Main button */
+  .btn-main {
+    width: 100%;
+    padding: 10px;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    background: var(--accent);
+    color: #fff;
+    margin-top: 12px;
+    transition: opacity .15s, background .15s;
+  }
+  .btn-main:hover { opacity: .88; }
+  .btn-main.stop { background: #ef4444; }
+  .btn-main:disabled { opacity: .45; cursor: not-allowed; }
+
+  /* Server status */
+  .server-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .server-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--red); }
+  .server-dot.ok { background: var(--green); }
+
+  /* Response window link */
+  .link-btn {
+    display: block;
+    text-align: center;
+    padding: 8px;
+    font-size: 12px;
+    color: var(--accent);
+    text-decoration: none;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    cursor: pointer;
+    width: 100%;
+    margin-top: 8px;
+    transition: border-color .15s;
+  }
+  .link-btn:hover { border-color: var(--accent); }
+
+  /* Detection toggles */
+  .toggle-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .toggle {
+    position: relative;
+    width: 34px; height: 18px;
+    cursor: pointer;
+  }
+  .toggle input { display: none; }
+  .track {
+    position: absolute; inset: 0;
+    background: var(--border);
+    border-radius: 9px;
+    transition: background .2s;
+  }
+  .toggle input:checked + .track { background: var(--accent); }
+  .thumb {
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 14px; height: 14px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform .2s;
+  }
+  .toggle input:checked ~ .thumb { transform: translateX(16px); }
+
+  #error-msg {
+    display: none;
+    margin-top: 8px;
+    padding: 7px 10px;
+    background: rgba(248,113,113,.12);
+    border: 1px solid var(--red);
+    border-radius: 6px;
+    color: var(--red);
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <span class="logo">🤖</span>
+  <div>
+    <div class="title">Tab Q&amp;A Assistant</div>
+    <div class="subtitle">Powered by Gemini</div>
+  </div>
+</header>
+
+<div class="section">
+  <!-- Server health -->
+  <div class="server-row">
+    <div id="server-dot" class="server-dot"></div>
+    <span id="server-status">Checking server…</span>
+  </div>
+
+  <!-- Current tab -->
+  <div class="status-row" style="margin-top:10px">
+    <div id="cap-dot" class="dot"></div>
+    <span id="cap-status" class="status-text">Not recording</span>
+  </div>
+  <div id="tab-name" class="tab-name" style="display:none"></div>
+
+  <!-- Toggle: speech -->
+  <div class="toggle-row" style="margin-top:12px">
+    <span>🎙️ Listen for spoken questions</span>
+    <label class="toggle">
+      <input type="checkbox" id="toggle-speech" checked>
+      <div class="track"></div>
+      <div class="thumb"></div>
+    </label>
+  </div>
+  <!-- Toggle: visual detection -->
+  <div class="toggle-row">
+    <span>📸 Watch the screen</span>
+    <label class="toggle">
+      <input type="checkbox" id="toggle-visual" checked>
+      <div class="track"></div>
+      <div class="thumb"></div>
+    </label>
+  </div>
+  <div class="toggle-row">
+    <span>🔍 Read problems from page text</span>
+    <label class="toggle">
+      <input type="checkbox" id="toggle-dom" checked>
+      <div class="track"></div>
+      <div class="thumb"></div>
+    </label>
+  </div>
+
+  <button id="main-btn" class="btn-main">▶ Start Monitoring</button>
+  <div id="error-msg"></div>
+  <div id="shortcut-hint" style="font-size:11px;color:#888;margin-top:6px;line-height:1.4"></div>
+</div>
+
+<div class="section" style="border-bottom:none">
+  <button id="response-window-btn" class="link-btn">Open Response Window ↗</button>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>

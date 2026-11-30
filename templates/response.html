@@ -1,0 +1,1368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script>
+  // The pywebview window loads /response?ui=native; turn on the see-through
+  // styles right away so the window never flashes opaque. (The Mac window gets
+  // the same class injected server-side; a plain Chrome popup gets neither.)
+  if (new URLSearchParams(location.search).get('ui') === 'native')
+    document.documentElement.classList.add('native');
+</script>
+<title>Tab Q&amp;A Assistant</title>
+<style>
+  :root {
+    --bg: #0f0f1a;
+    --surface: #1a1a2e;
+    --card: #16213e;
+    --border: #2a2a4a;
+    --accent: #6366f1;
+    --accent2: #818cf8;
+    --green: #34d399;
+    --red: #f87171;
+    --yellow: #fbbf24;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --code-bg: #0d1117;
+  }
+  /* ── Native macOS window: see-through panels ──
+     --alpha: 0 = fully transparent, 1 = solid. Text stays fully opaque. */
+  html.native {
+    --alpha: 0.55;
+    --bg:      rgba(15, 15, 26, var(--alpha));
+    --surface: rgba(26, 26, 46, calc(var(--alpha) + 0.2));
+    --card:    rgba(22, 33, 62, calc(var(--alpha) + 0.25));
+    --code-bg: rgba(13, 17, 23, calc(var(--alpha) + 0.35));
+    background: transparent;
+  }
+  html.native body { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); } /* readable over bright windows */
+  html.native pre, html.native code { text-shadow: none; }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  /* ── Header ── */
+  header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 20px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  header h1 { font-size: 16px; font-weight: 600; flex: 1; }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--red);
+    transition: background 0.3s;
+  }
+  .dot.connected { background: var(--green); }
+  .dot.generating {
+    background: var(--yellow);
+    animation: pulse 0.8s infinite;
+  }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+  .status-text { font-size: 12px; color: var(--muted); }
+
+  /* ── Settings panel ── */
+  #settings-panel {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 16px 20px;
+    display: none;
+  }
+  #settings-panel.open { display: block; }
+  .settings-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    max-width: 600px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field.full { grid-column: 1/-1; }
+  label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  input, select {
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    outline: none;
+    width: 100%;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .btn {
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    padding: 7px 16px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    transition: background 0.15s;
+  }
+  .btn:hover { background: var(--accent2); }
+  .btn.ghost {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .btn.ghost:hover { color: var(--text); border-color: var(--accent); }
+  .save-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+
+  /* ── CV / job description bar (footer, above the tools) ── */
+  .docs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .doc { flex: 1 1 100%; min-width: 0; }       /* one panel at a time, full width */
+  .doc[hidden] { display: none; }
+  .docs:not(:has(.doc:not([hidden]))) { display: none; }  /* no gap when both are closed */
+
+  /* Small CV / JD buttons in the ask row; each opens its panel above. */
+  .doc-chip {
+    flex-shrink: 0; height: 34px; padding: 0 9px; border-radius: 10px; cursor: pointer;
+    font: inherit; font-size: 11px; font-weight: 600; letter-spacing: .02em;
+    background: transparent; color: var(--muted); border: 1px solid var(--border);
+  }
+  html.native .doc-chip { border-color: rgba(255, 255, 255, 0.14); }
+  .doc-chip:hover { color: var(--text); border-color: var(--accent2); }
+  .doc-chip.set { color: var(--green); border-color: rgba(52, 211, 153, .55); }
+  .doc-chip.set::after { content: ' ✓'; }
+  .doc-chip.open { border-color: var(--accent); background: rgba(99, 102, 241, .18); }
+  .doc-chip.dragging { border-style: dashed; border-color: var(--accent2); }
+  .doc-row {
+    display: flex; align-items: center; gap: 4px; height: 30px; padding: 0 4px 0 8px;
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  .doc-label { font-size: 11px; font-weight: 600; color: var(--muted); flex-shrink: 0; }
+  .doc-status {
+    flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .doc-status.set { color: var(--green); }
+  .doc-status.err { color: var(--red); }
+  .doc-btn {
+    flex-shrink: 0; width: 24px; height: 24px; border: none; border-radius: 6px; cursor: pointer;
+    background: transparent; color: var(--muted); font-size: 13px; line-height: 24px; padding: 0;
+  }
+  .doc-btn:hover { background: rgba(255,255,255,.08); color: var(--text); }
+  html.native .doc-row { border-color: rgba(255, 255, 255, 0.12); }
+  .doc.dragging .doc-row { border-color: var(--accent2); border-style: dashed; }
+  .doc-paste { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+  .doc-paste-actions { display: flex; gap: 6px; }
+  .doc-paste .btn { padding: 5px 10px; font-size: 12px; }
+  .doc-paste[hidden], .doc-clear[hidden] { display: none; }
+  textarea {
+    background: var(--card); border: 1px solid var(--border); color: var(--text);
+    padding: 7px 10px; border-radius: 8px; font: inherit; font-size: 12px;
+    outline: none; width: 100%; resize: vertical;
+  }
+  textarea:focus { border-color: var(--accent); }
+
+  /* Window transparency only means something in the see-through native window. */
+  html:not(.native) .native-only { display: none; }
+  input[type="range"] { padding: 0; accent-color: var(--accent); }
+  .field-note { font-size: 11px; color: var(--yellow); }
+  .field-note:empty { display: none; }
+  #save-status { font-size: 12px; color: var(--green); display: none; }
+
+  /* ── Main content ── */
+  main {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 24px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  /* ── Manual input ── */
+  .manual-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .manual-row input {
+    flex: 1;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    outline: none;
+  }
+  .manual-row input:focus { border-color: var(--accent); }
+  .manual-row input::placeholder { color: var(--muted); }
+  .manual-hint { font-size: 11px; color: var(--muted); }
+
+  /* ── Empty state ── */
+  #empty {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--muted);
+  }
+  #empty .icon { font-size: 48px; margin-bottom: 12px; }
+  #empty p { max-width: 320px; margin: 0 auto; font-size: 14px; }
+
+  /* ── Q&A cards ── */
+  .qa-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    animation: slideIn 0.3s ease;
+  }
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .qa-card.active { border-color: var(--accent); }
+
+  .question-header {
+    background: var(--surface);
+    padding: 12px 16px;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .q-badge {
+    background: var(--accent);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    margin-top: 2px;
+    letter-spacing: 0.05em;
+  }
+  .q-badge.kind-coding { background: #16a34a; }
+  .q-badge.kind-screen { background: #d97706; }
+  .q-badge.kind-review { background: #7c3aed; }
+  .q-source { font-size: 10px; color: var(--muted); margin-top: 4px; }
+  #heard {
+    font-size: 12px; color: var(--muted); line-height: 1.5;
+    padding: 8px 12px; margin-bottom: 12px;
+    border-left: 3px solid var(--border); background: var(--surface);
+    border-radius: 4px; max-height: 12em; overflow: auto;
+  }
+  #heard b { color: var(--text, inherit); font-weight: 600; }
+  .question-text {
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .source-badge {
+    margin-left: auto;
+    font-size: 10px;
+    color: var(--muted);
+    flex-shrink: 0;
+    padding-top: 3px;
+  }
+
+  .response-body {
+    padding: 16px;
+  }
+
+  /* Streaming cursor */
+  .cursor::after {
+    content: '▋';
+    color: var(--accent);
+    animation: blink 0.7s step-end infinite;
+  }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+
+  /* ── Markdown styles ── */
+  .md h1,.md h2,.md h3,.md h4 { font-weight: 600; margin: 0.8em 0 0.4em; line-height: 1.3; }
+  .md h1 { font-size: 1.3em; }
+  .md h2 { font-size: 1.15em; }
+  .md h3 { font-size: 1em; }
+  .md p  { margin: 0.5em 0; }
+  .md ul,.md ol { padding-left: 1.4em; margin: 0.4em 0; }
+  .md li { margin: 0.2em 0; }
+  .md code {
+    background: var(--code-bg);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: 'SF Mono', 'Fira Code', monospace;
+    font-size: 0.88em;
+    color: #e2b96a;
+  }
+  .md pre {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    margin: 0.8em 0;
+    position: relative;
+  }
+  .md pre code {
+    background: transparent;
+    padding: 0;
+    color: #d4d4d4;
+    font-size: 0.87em;
+    line-height: 1.6;
+  }
+  .md strong { color: #f1f5f9; }
+  .md em { color: #a5b4fc; }
+  .md blockquote {
+    border-left: 3px solid var(--accent);
+    padding-left: 12px;
+    color: var(--muted);
+    margin: 0.6em 0;
+  }
+  .md hr { border: none; border-top: 1px solid var(--border); margin: 1em 0; }
+  .md table { border-collapse: collapse; width: 100%; margin: 0.8em 0; }
+  .md th,.md td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+  .md th { background: var(--surface); font-weight: 600; }
+
+  /* Syntax highlight classes */
+  .kw { color: #569cd6; }
+  .str{ color: #ce9178; }
+  .cmt{ color: #6a9955; font-style: italic; }
+  .num{ color: #b5cea8; }
+  .fn { color: #dcdcaa; }
+  .cls{ color: #4ec9b0; }
+  .dec{ color: #c586c0; }
+
+  /* Code block lang label */
+  .code-lang {
+    position: absolute;
+    top: 8px; right: 10px;
+    font-size: 10px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  /* ── Error card ── */
+  .error-card {
+    background: rgba(248,113,113,0.1);
+    border: 1px solid var(--red);
+    border-radius: 8px;
+    padding: 12px 16px;
+    color: var(--red);
+    font-size: 13px;
+  }
+
+  /* ── History section ── */
+  #history-section { display: none; }
+  #history-section.has-items { display: block; }
+  .history-header {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    padding: 4px 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .history-count {
+    background: var(--border);
+    color: var(--muted);
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 10px;
+  }
+  .history-qa {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 10px;
+    overflow: hidden;
+  }
+  .history-q {
+    padding: 10px 14px;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    user-select: none;
+  }
+  .history-q:hover { color: var(--text); background: rgba(255,255,255,0.03); }
+  .history-q .hq-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toggle-icon { font-size: 10px; transition: transform 0.2s; }
+  .history-qa.expanded .toggle-icon { transform: rotate(90deg); }
+  .history-a {
+    display: none;
+    padding: 12px 14px;
+    border-top: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .history-qa.expanded .history-a { display: block; }
+
+  /* ══ Compact overlay layout ════════════════════════════════════════════════
+     Slim header (drag handle in the Mac window), one-line live transcript,
+     the current answer filling the middle, ask box pinned to the bottom.   */
+  html, body { height: 100%; }
+  body { display: flex; flex-direction: column; overflow: hidden; font-size: 13px; }
+
+  header {
+    height: 40px; padding: 0 10px 0 14px; gap: 8px; flex-shrink: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  html.native header { padding-left: 78px; }   /* room for the traffic lights */
+  header h1 { font-size: 13px; font-weight: 600; flex: 0 0 auto; letter-spacing: .01em; }
+  .status-text { flex: 1; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .icon-btn {
+    width: 28px; height: 28px; border-radius: 8px; border: none; cursor: pointer;
+    background: transparent; color: var(--muted); font-size: 14px; line-height: 28px;
+  }
+  .icon-btn:hover, .icon-btn.on { background: rgba(255,255,255,.08); color: var(--text); }
+
+  #settings-panel { flex-shrink: 0; padding: 12px 14px; max-height: 60vh; overflow: auto; }
+  .settings-grid { grid-template-columns: 1fr; }
+
+  #heard {
+    flex-shrink: 0; margin: 0; border: none; border-radius: 0;
+    border-bottom: 1px solid var(--border); background: transparent;
+    padding: 6px 14px; font-size: 11.5px; max-height: none;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left;
+  }
+  #heard > * { direction: ltr; unicode-bidi: isolate; }   /* show the newest words */
+
+  main {
+    flex: 1; overflow-y: auto; max-width: none; margin: 0;
+    padding: 12px 14px; gap: 12px;
+  }
+  main::-webkit-scrollbar { width: 6px; }
+  main::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 3px; }
+
+  #empty { padding: 48px 10px; font-size: 12px; }
+  #empty .icon { font-size: 22px; margin-bottom: 6px; opacity: .6; }
+
+  .qa-card { border-radius: 12px; }
+  .qa-card.active { border-color: rgba(129,140,248,.6); }
+  .question-header { padding: 10px 12px; gap: 8px; }
+  .question-text { font-size: 12px; color: var(--muted); }
+  .q-source { font-size: 10px; }
+  .response-body { padding: 12px 14px; font-size: 13.5px; line-height: 1.6; }
+  .md pre { border-radius: 10px; padding: 12px 14px; }
+
+  /* History is hidden until the history button is pressed. */
+  #history-section, #history-section.has-items { display: none; }
+  body.show-history #history-section.has-items { display: block; }
+
+  #manual-section {
+    flex-shrink: 0; padding: 10px 12px;
+    border-top: 1px solid var(--border); background: var(--surface);
+  }
+  .manual-row { margin: 0; }
+  .manual-row input { border-radius: 10px; padding: 8px 12px; }
+  .manual-row .btn { border-radius: 10px; }
+
+  /* Mac window: cards were drawing their own tinted background on top of the
+     page's, so the answer area ended up almost solid. Let the page's tint show
+     through instead, the same as everywhere else. */
+  html.native .qa-card,
+  html.native .history-qa { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.12); }
+  html.native .question-header { background: transparent; border-bottom-color: rgba(255, 255, 255, 0.10); }
+  html.native .md pre { background: rgba(0, 0, 0, 0.28); border-color: rgba(255, 255, 255, 0.10); }
+  html.native .md code { background: rgba(0, 0, 0, 0.25); }
+  html.native .md pre code { background: transparent; }
+
+  /* ── Manual tools (above the ask box) ── */
+  .tools { display: flex; gap: 6px; margin-bottom: 8px; }
+  .tool {
+    flex: 1; font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 8px;
+    border: 1px solid var(--border); background: transparent; color: var(--muted);
+    cursor: pointer; white-space: nowrap; transition: background .15s, color .15s, border-color .15s;
+  }
+  .tool:hover:not(:disabled) { color: var(--text); border-color: var(--accent2); }
+  .tool.on { background: rgba(99, 102, 241, .28); border-color: var(--accent); color: var(--text); }
+  .tool .state { font-size: 10px; opacity: .75; margin-left: 4px; }
+  .tool:disabled { opacity: .4; cursor: default; }
+  .tool.flash { background: rgba(52, 211, 153, .3); border-color: var(--green); color: var(--text); }
+
+  /* Mac window starts as a short bar, so keep the waiting message small. */
+  html.native #empty { padding: 10px; }
+  html.native #empty .icon { display: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <!-- pywebview-drag-region: in the frameless pywebview window these move the
+       window (the buttons are separate elements, so they stay clickable). It
+       does nothing in a Chrome popup, and the Mac window drags via its own strip. -->
+  <span id="status-dot" class="dot"></span>
+  <h1 class="pywebview-drag-region">Assistant</h1>
+  <span id="status-text" class="status-text pywebview-drag-region">Connecting…</span>
+  <button id="history-btn" class="icon-btn" title="Previous questions">🕘</button>
+  <button id="settings-btn" class="icon-btn" title="Settings">⚙</button>
+</header>
+
+<div id="settings-panel">
+  <div class="settings-grid">
+    <div class="field">
+      <label>Gemini API Key</label>
+      <input type="password" id="api-key" placeholder="AIza…" autocomplete="off">
+    </div>
+    <div class="field">
+      <label>Groq API Key</label>
+      <input type="password" id="groq-api-key" placeholder="gsk_…" autocomplete="off">
+    </div>
+    <div class="field">
+      <label>Detection Model</label>
+      <input type="text" id="detect-model" list="model-options" spellcheck="false"
+             placeholder="gemini-3.1-flash-lite">
+    </div>
+    <div class="field">
+      <label>Response Model</label>
+      <input type="text" id="respond-model" list="model-options" spellcheck="false"
+             placeholder="gemini-3.1-flash-lite">
+    </div>
+    <div class="field full">
+      <label>Backup Models (in order, comma-separated)</label>
+      <input type="text" id="backup-model" spellcheck="false"
+             placeholder="gemini-3.5-flash-lite, groq:openai/gpt-oss-20b">
+      <span class="field-note">Groq models are written <b>groq:</b> + the model name. "List Available Models" shows them.</span>
+    </div>
+    <datalist id="model-options">
+      <option value="gemini-3.1-flash-lite"><option value="gemini-3.5-flash-lite">
+      <option value="gemini-3.5-flash"><option value="gemini-3.6-flash">
+      <option value="groq:openai/gpt-oss-20b"><option value="groq:openai/gpt-oss-120b">
+    </datalist>
+    <div class="field">
+      <label>Answer Reasoning</label>
+      <select id="respond-thinking">
+        <option value="off">Off (fastest)</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium (recommended)</option>
+        <option value="high">High (slowest, most accurate)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="stt">Speech-to-Text</label>
+      <select id="stt">
+        <option value="whisper">Whisper on this computer (accurate)</option>
+        <option value="gemini">Gemini (nothing to install)</option>
+      </select>
+      <span id="stt-note" class="field-note"></span>
+    </div>
+    <div class="field">
+      <label for="record-mic">Record My Answers</label>
+      <select id="record-mic">
+        <option value="on">On — save what I say as audio clips (microphone)</option>
+        <option value="off">Off</option>
+      </select>
+      <span id="mic-note" class="field-note"></span>
+    </div>
+    <div class="field">
+      <label for="save-audio">Save Audio Clips</label>
+      <select id="save-audio">
+        <option value="on">On — keep every clip (for checking what was misheard)</option>
+        <option value="off">Off</option>
+      </select>
+    </div>
+    <div class="field full native-only">
+      <label for="win-alpha">Window Transparency <span id="alpha-val"></span></label>
+      <input type="range" id="win-alpha" min="0" max="100" step="5">
+    </div>
+    <div class="field full save-row">
+      <button id="save-btn" class="btn">Save Settings</button>
+      <button id="list-models-btn" class="btn ghost">List Available Models</button>
+      <span id="save-status">✓ Saved</span>
+    </div>
+    <div id="models-list" style="display:none; grid-column:1/-1; font-size:11px; color:var(--muted); margin-top:4px;"></div>
+  </div>
+</div>
+
+<!-- What was last heard in the tab -->
+<div id="heard" style="display:none"></div>
+
+<main>
+
+  <div id="empty">
+    <div class="icon">◎</div>
+    <p>Listening for questions. Start monitoring from the extension, or ask below.</p>
+  </div>
+
+  <div id="current-card" style="display:none">
+    <!-- Current Q&A rendered here -->
+  </div>
+
+  <div id="history-section">
+    <div class="history-header">
+      Previous Questions
+      <span class="history-count" id="history-count">0</span>
+    </div>
+    <div id="history-list"></div>
+  </div>
+</main>
+
+<!-- Manual question input -->
+<footer id="manual-section">
+  <div class="docs">
+    <div class="doc" data-doc="cv" hidden>
+      <div class="doc-row">
+        <span class="doc-label">CV</span>
+        <span class="doc-status">none</span>
+        <button class="doc-btn doc-upload" title="Upload your CV — PDF, Word (.docx) or text. You can also drop a file here.">📎</button>
+        <button class="doc-btn doc-paste-btn" title="Paste or type your CV">✎</button>
+        <button class="doc-btn doc-clear" hidden title="Remove the CV">✕</button>
+        <input type="file" class="doc-file" accept=".pdf,.docx,.txt,.md" hidden>
+      </div>
+      <div class="doc-paste" hidden>
+        <textarea rows="4" placeholder="Paste your CV text here…"></textarea>
+        <div class="doc-paste-actions">
+          <button class="btn doc-paste-save">Use this text</button>
+          <button class="btn ghost doc-paste-cancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div class="doc" data-doc="jd" hidden>
+      <div class="doc-row">
+        <span class="doc-label">Job description</span>
+        <span class="doc-status">none</span>
+        <button class="doc-btn doc-upload" title="Upload the job description — PDF, Word (.docx) or text. You can also drop a file here.">📎</button>
+        <button class="doc-btn doc-paste-btn" title="Paste or type the job description">✎</button>
+        <button class="doc-btn doc-clear" hidden title="Remove the job description">✕</button>
+        <input type="file" class="doc-file" accept=".pdf,.docx,.txt,.md" hidden>
+      </div>
+      <div class="doc-paste" hidden>
+        <textarea rows="4" placeholder="Paste the job description here…"></textarea>
+        <div class="doc-paste-actions">
+          <button class="btn doc-paste-save">Use this text</button>
+          <button class="btn ghost doc-paste-cancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="tools">
+    <button id="tool-shot" class="tool" disabled
+            title="Take a screenshot of the tab now and answer what's on it">📸 Screenshot</button>
+    <button id="tool-watch" class="tool" disabled
+            title="Automatically send a screenshot whenever the tab's picture changes">🖥 Screen<span class="state">off</span></button>
+    <button id="tool-listen" class="tool" disabled
+            title="Listen to the tab's audio for spoken questions">🎧 Listen<span class="state">off</span></button>
+    <button id="tool-mic" class="tool"
+            title="Record your answers from the microphone (written down after you stop). Use headphones, or it also hears the interviewer.">🎤 Mic<span class="state">off</span></button>
+  </div>
+  <div class="manual-row">
+    <input type="text" id="manual-q" placeholder="Ask anything…">
+    <button class="doc-chip" data-doc="cv" title="Your CV — click to upload, paste or remove. You can also drop a file here.">CV</button>
+    <button class="doc-chip" data-doc="jd" title="Job description — click to upload, paste or remove. You can also drop a file here.">JD</button>
+    <button id="ask-btn" class="btn">Ask</button>
+  </div>
+</footer>
+
+<script>
+// ─── State ───────────────────────────────────────────────────────────────────
+let evtSource = null;
+let currentRaw = '';
+let historyItems = [];
+
+// ─── SSE connection ───────────────────────────────────────────────────────────
+function connect() {
+  if (evtSource) evtSource.close();
+  evtSource = new EventSource('/stream');
+
+  evtSource.onmessage = e => {
+    try { handleEvent(JSON.parse(e.data)); } catch(_) {}
+  };
+
+  evtSource.onopen = () => {
+    setStatus('connected', 'Connected');
+  };
+
+  evtSource.onerror = () => {
+    setStatus('error', 'Reconnecting…');
+    evtSource.close();
+    setTimeout(connect, 3000);
+  };
+}
+
+function handleEvent(msg) {
+  switch (msg.type) {
+    case 'connected':
+      setStatus('connected', 'Connected');
+      loadConfig();
+      loadControls();
+      loadProfile();
+      break;
+
+    case 'controls':
+      renderControls(msg);
+      break;
+
+    case 'new_question':
+      startNewQuestion(msg.question, msg.kind, msg.source, msg.relation);
+      break;
+
+    case 'transcript': {
+      const heard = document.getElementById('heard');
+      heard.innerHTML = '<span>' + esc(msg.text) + '</span>';
+      heard.style.display = 'block';
+      break;
+    }
+
+    case 'chunk':
+      appendChunk(msg.text);
+      break;
+
+    case 'done':
+      finalizeResponse();
+      break;
+
+    case 'error':
+      showError(msg.message);
+      break;
+
+    case 'frame_error':
+      showBanner('Vision error: ' + msg.message);
+      break;
+  }
+}
+
+// ─── Status ──────────────────────────────────────────────────────────────────
+function setStatus(state, text) {
+  const dot = document.getElementById('status-dot');
+  const txt = document.getElementById('status-text');
+  dot.className = 'dot ' + (state === 'connected' ? 'connected' : state === 'generating' ? 'generating' : '');
+  txt.textContent = text;
+}
+
+// ─── Q&A rendering ───────────────────────────────────────────────────────────
+function startNewQuestion(question, kind, source, relation) {
+  const badge = { coding: 'CODE', screen: 'SCREEN', review: 'REVIEW' }[kind] || 'Q';
+  let from = { speech: 'asked in the audio', screen: 'shown on screen',
+               page: 'from the page text', manual: 'typed by you',
+               snapshot: 'from your screenshot',
+               review: 'summary of the session and of your answers' }[source] || '';
+  const how = { continues: 'rest of the previous question', clarifies: 'previous question, asked more specifically',
+                follow_up: 'follow-up to the previous question' }[relation];
+  if (how) from = from ? `${from} · ${how}` : how;
+  // Archive current if exists
+  if (currentRaw && document.getElementById('current-card').style.display !== 'none') {
+    archiveCurrent();
+  }
+
+  currentRaw = '';
+  document.getElementById('empty').style.display = 'none';
+  setStatus('generating', 'Generating…');
+
+  const card = document.getElementById('current-card');
+  card.style.display = 'block';
+  card.innerHTML = `
+    <div class="qa-card active">
+      <div class="question-header">
+        <span class="q-badge kind-${esc(kind || 'open')}">${badge}</span>
+        <div>
+          <div class="question-text">${esc(question)}</div>
+          ${from ? `<div class="q-source">${from}</div>` : ''}
+        </div>
+      </div>
+      <div class="response-body">
+        <div id="stream-target" class="md cursor"></div>
+      </div>
+    </div>
+  `;
+
+  // Store question for archiving
+  card.dataset.question = question;
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function appendChunk(text) {
+  const main = document.querySelector('main');
+  // Follow the answer as it streams, unless the user has scrolled up to read.
+  const atBottom = main.scrollHeight - main.scrollTop - main.clientHeight < 40;
+  currentRaw += text;
+  const target = document.getElementById('stream-target');
+  if (target) {
+    // Render as it streams (an unfinished ``` block renders as code too),
+    // so code keeps its line breaks and the window grows to the real size.
+    target.innerHTML = renderMarkdown(currentRaw);
+  }
+  if (atBottom) main.scrollTop = main.scrollHeight;
+}
+
+function finalizeResponse() {
+  setStatus('connected', 'Connected');
+  const target = document.getElementById('stream-target');
+  if (target) {
+    target.classList.remove('cursor');
+    target.innerHTML = renderMarkdown(currentRaw);
+  }
+  // Remove active border
+  const card = document.querySelector('.qa-card.active');
+  if (card) card.classList.remove('active');
+}
+
+function showError(message) {
+  setStatus('connected', 'Connected');
+  // Try to show in the current card if it exists
+  const card = document.getElementById('current-card');
+  const body = card ? card.querySelector('.response-body') : null;
+  if (body) {
+    body.innerHTML = `<div class="error-card">⚠ ${esc(message)}</div>`;
+    card.style.display = 'block';
+  } else {
+    // Fall back to a top banner
+    showBanner(message);
+  }
+}
+
+function showBanner(message) {
+  let banner = document.getElementById('error-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'error-banner';
+    banner.style.cssText = `
+      position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+      background: rgba(248,113,113,0.15); border: 1px solid #f87171;
+      color: #f87171; padding: 10px 18px; border-radius: 8px;
+      font-size: 12px; z-index: 999; max-width: 500px; text-align: center;
+    `;
+    document.body.appendChild(banner);
+  }
+  banner.textContent = '⚠ ' + message;
+  banner.style.display = 'block';
+  clearTimeout(banner._timer);
+  banner._timer = setTimeout(() => { banner.style.display = 'none'; }, 6000);
+}
+
+// ─── History ─────────────────────────────────────────────────────────────────
+function archiveCurrent() {
+  const card = document.getElementById('current-card');
+  const question = card.dataset.question || '';
+  const html = currentRaw;
+  historyItems.unshift({ question, html });
+  renderHistory();
+}
+
+function renderHistory() {
+  const section = document.getElementById('history-section');
+  const list = document.getElementById('history-list');
+  const count = document.getElementById('history-count');
+
+  if (historyItems.length === 0) {
+    section.classList.remove('has-items');
+    return;
+  }
+
+  section.classList.add('has-items');
+  count.textContent = historyItems.length;
+
+  list.innerHTML = historyItems.map((item, i) => `
+    <div class="history-qa" id="hqa-${i}">
+      <div class="history-q" data-idx="${i}">
+        <span class="toggle-icon">▶</span>
+        <span class="hq-text">${esc(item.question.substring(0, 120))}</span>
+      </div>
+      <div class="history-a md">${renderMarkdown(item.html)}</div>
+    </div>
+  `).join('');
+}
+
+function toggleHistory(i) {
+  document.getElementById('hqa-' + i).classList.toggle('expanded');
+}
+
+// ─── Markdown renderer ────────────────────────────────────────────────────────
+function renderMarkdown(raw) {
+  if (!raw) return '';
+
+  // 1. Pull code out first so no other rule can touch it.
+  const blocks = [];
+  let text = raw.replace(/```([\w+#.-]*)[^\n]*\n?([\s\S]*?)(?:```|$)/g, (_, lang, code) => {
+    const label = lang ? `<span class="code-lang">${esc(lang)}</span>` : '';
+    blocks.push(`<pre>${label}<code>${highlightCode(code.replace(/\n+$/, ''), lang.toLowerCase())}</code></pre>`);
+    return `\n\n\u0000B${blocks.length - 1}\u0000\n\n`;
+  });
+  const inline = [];
+  text = text.replace(/`([^`\n]+)`/g, (_, code) => {
+    inline.push(`<code>${esc(code)}</code>`);
+    return `\u0000I${inline.length - 1}\u0000`;
+  });
+
+  // 2. Markdown on the remaining (escaped) text.
+  let html = esc(text);
+  html = html.replace(/^#### (.+)$/gm, '<h4>$1</h4>');
+  html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
+  html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
+  html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
+  html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/(^|[^\w*])\*(?!\s)([^*\n]+?)\*(?!\w)/g, '$1<em>$2</em>');
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  html = html.replace(/^&gt; ?(.+)$/gm, '<blockquote>$1</blockquote>');
+  html = html.replace(/^---+$/gm, '<hr>');
+  html = html.replace(/^\s*[-*] (.+)$/gm, '<li class="ul">$1</li>');
+  html = html.replace(/^\s*\d+\. (.+)$/gm, '<li class="ol">$1</li>');
+  html = html.replace(/(<li class="ul">.*<\/li>\n?)+/g, m => `<ul>${m}</ul>`);
+  html = html.replace(/(<li class="ol">.*<\/li>\n?)+/g, m => `<ol>${m}</ol>`);
+
+  // 3. Paragraphs, then put the code back.
+  html = '<p>' + html.replace(/\n\n+/g, '</p><p>') + '</p>';
+  html = html.replace(/<p>\s*<\/p>/g, '');
+  html = html.replace(/<p>\s*\u0000B(\d+)\u0000\s*<\/p>/g, '\u0000B$1\u0000');
+  html = html.replace(/<p>(<(?:h[1-4]|ul|ol|blockquote|hr))/g, '$1');
+  html = html.replace(/(<\/(?:h[1-4]|ul|ol|blockquote)>|<hr>)<\/p>/g, '$1');
+  html = html.replace(/\u0000I(\d+)\u0000/g, (_, i) => inline[i]);
+  html = html.replace(/\u0000B(\d+)\u0000/g, (_, i) => blocks[i]);
+  return html;
+}
+
+// Single-pass syntax highlighter: each piece of code is classified once and
+// escaped once, so the <span>s it adds can never be re-matched by a later rule
+// (the old chain of regexes turned class="kw" into a visible "kw">).
+const KEYWORDS = {
+  python: 'def class import from return if else elif for while in not and or is None True False try except finally with as pass break continue lambda yield async await raise del global nonlocal self',
+  javascript: 'const let var function return if else for while do switch case break continue new this typeof instanceof null undefined true false async await class extends import export default from try catch finally throw of in',
+  typescript: 'const let var function return if else for while do switch case break continue new this typeof instanceof null undefined true false async await class extends import export default from try catch finally throw of in interface type enum implements abstract readonly public private protected declare namespace',
+  java: 'public private protected class interface extends implements return if else for while do switch case break continue new this null true false static final abstract void int long double float boolean char byte short import package try catch finally throw throws instanceof',
+  cpp: 'int long float double char bool void return if else for while do switch case break continue class struct namespace public private protected new delete this nullptr true false const static virtual override include using template typename auto',
+  go: 'func package import return if else for range switch case break continue var const type struct interface map chan go defer select nil true false',
+  sql: 'select from where join left right inner outer on group by order having insert into values update set delete create table and or not null as distinct limit',
+  bash: 'if then else fi for do done while case esac function return export local in echo',
+};
+const LANG_ALIAS = { py: 'python', python3: 'python', js: 'javascript', jsx: 'javascript', ts: 'typescript',
+  tsx: 'typescript', 'c++': 'cpp', c: 'cpp', cc: 'cpp', h: 'cpp', golang: 'go', sh: 'bash', shell: 'bash', zsh: 'bash' };
+const HASH_COMMENT = new Set(['python', 'bash', 'ruby', 'yaml', 'r']);
+const STRING_RE = [
+  '"""[\\s\\S]*?"""', "'''[\\s\\S]*?'''",
+  '"(?:[^"\\\\\\n]|\\\\.)*"', "'(?:[^'\\\\\\n]|\\\\.)*'", '`(?:[^`\\\\]|\\\\.)*`',
+].join('|');
+
+function highlightCode(code, lang) {
+  lang = LANG_ALIAS[lang] || lang;
+  const words = new Set((KEYWORDS[lang] || KEYWORDS.javascript).split(' '));
+  const caseless = lang === 'sql';
+  const comment = HASH_COMMENT.has(lang) ? '#[^\\n]*'
+    : KEYWORDS[lang] ? '\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/'
+    : '\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/|#[^\\n]*';
+  const token = new RegExp(`(${comment})|(${STRING_RE})|(\\b\\d+(?:\\.\\d+)?\\b)|([A-Za-z_][A-Za-z0-9_]*)`, 'g');
+
+  let out = '', last = 0, m;
+  while ((m = token.exec(code))) {
+    out += esc(code.slice(last, m.index));
+    const [t, cmt, str, num, word] = m;
+    let cls = null;
+    if (cmt) cls = 'cmt';
+    else if (str) cls = 'str';
+    else if (num) cls = 'num';
+    else if (word) {
+      if (words.has(caseless ? word.toLowerCase() : word)) cls = 'kw';
+      else if (/^\s*\(/.test(code.slice(token.lastIndex))) cls = 'fn';
+      else if (/^[A-Z]/.test(word)) cls = 'cls';
+    }
+    out += cls ? `<span class="${cls}">${esc(t)}</span>` : esc(t);
+    last = token.lastIndex;
+  }
+  return out + esc(code.slice(last));
+}
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// ─── Settings ─────────────────────────────────────────────────────────────────
+function toggleSettings() {
+  document.getElementById('settings-panel').classList.toggle('open');
+}
+
+async function loadConfig() {
+  try {
+    const r = await fetch('/config');
+    const cfg = await r.json();
+    document.getElementById('detect-model').value = cfg.detect_model || '';
+    document.getElementById('respond-model').value = cfg.respond_model || '';
+    document.getElementById('backup-model').value = cfg.backup_model || '';
+    document.getElementById('api-key').placeholder = cfg.has_gemini_key ? 'set — type to replace' : 'AIza…';
+    document.getElementById('groq-api-key').placeholder = cfg.has_groq_key ? 'set — type to replace' : 'gsk_…';
+    document.getElementById('respond-thinking').value = cfg.respond_thinking || 'medium';
+    if (typeof cfg.window_alpha === 'number') applyAlpha(cfg.window_alpha);
+    document.getElementById('stt').value = cfg.stt || 'whisper';
+    document.getElementById('record-mic').value = cfg.record_mic === false ? 'off' : 'on';
+    document.getElementById('save-audio').value = cfg.save_audio === false ? 'off' : 'on';
+    document.getElementById('mic-note').textContent = cfg.mic_available === false
+      ? 'Needs: pip install sounddevice, then restart the server.' : '';
+    document.getElementById('stt-note').textContent = cfg.stt_available === false
+      ? 'Whisper isn\'t installed, so Gemini is used. To install: pip install mlx-whisper (Mac) or faster-whisper, then restart the server.'
+      : '';
+    if (!cfg.has_key) {
+      document.getElementById('settings-panel').classList.add('open');
+      setStatus('connected', 'Set API key to start');
+    }
+  } catch(_) {}
+}
+
+async function saveSettings() {
+  const apiKey = document.getElementById('api-key').value.trim();
+  const groqKey = document.getElementById('groq-api-key').value.trim();
+  const body = {
+    detect_model: document.getElementById('detect-model').value.trim(),
+    respond_model: document.getElementById('respond-model').value.trim(),
+    backup_model: document.getElementById('backup-model').value.trim(),
+    respond_thinking: document.getElementById('respond-thinking').value,
+    stt: document.getElementById('stt').value,
+    record_mic: document.getElementById('record-mic').value === 'on',
+    save_audio: document.getElementById('save-audio').value === 'on',
+  };
+  if (apiKey) body.api_key = apiKey;
+  if (groqKey) body.groq_api_key = groqKey;
+
+  await fetch('/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const s = document.getElementById('save-status');
+  s.style.display = 'inline';
+  setTimeout(() => s.style.display = 'none', 2000);
+
+  if (apiKey) document.getElementById('api-key').value = '';
+  if (groqKey) document.getElementById('groq-api-key').value = '';
+  loadConfig();
+}
+
+// ─── Window transparency (Mac / Windows window only) ──────────────────────────
+// --alpha is how solid the panels are (0 = clear, 1 = solid); the slider shows
+// transparency, its opposite.
+function applyAlpha(alpha) {
+  alpha = Math.min(1, Math.max(0, alpha));
+  document.documentElement.style.setProperty('--alpha', alpha);
+  const pct = Math.round((1 - alpha) * 100);
+  document.getElementById('win-alpha').value = pct;
+  document.getElementById('alpha-val').textContent = pct + '%';
+}
+
+let alphaTimer = null;
+document.getElementById('win-alpha').addEventListener('input', e => {
+  const alpha = 1 - Number(e.target.value) / 100;
+  applyAlpha(alpha);
+  clearTimeout(alphaTimer);  // save once the slider stops moving
+  alphaTimer = setTimeout(() => fetch('/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ window_alpha: alpha }),
+  }).catch(() => {}), 300);
+});
+applyAlpha(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--alpha')) || 0.55);
+
+// ─── CV / job description ─────────────────────────────────────────────────────
+
+function renderProfile(p) {
+  for (const box of document.querySelectorAll('.doc')) {
+    const info = p[box.dataset.doc];
+    const status = box.querySelector('.doc-status');
+    status.className = 'doc-status' + (info ? ' set' : '');
+    status.textContent = info ? info.name : 'none';
+    status.title = info ? `${info.name} · ${info.chars.toLocaleString()} characters` : 'Not set';
+    box.querySelector('.doc-clear').hidden = !info;
+    const chip = document.querySelector(`.doc-chip[data-doc="${box.dataset.doc}"]`);
+    chip.classList.toggle('set', !!info);
+    chip.title = (box.dataset.doc === 'cv' ? 'CV' : 'Job description')
+      + (info ? `: ${info.name} — click to replace or remove` : ' — click to upload or paste. You can also drop a file here.');
+  }
+}
+
+// Open one CV / JD panel (or none) above the ask row.
+function openDocPanel(doc) {
+  for (const box of document.querySelectorAll('.doc')) {
+    const open = box.dataset.doc === doc;
+    box.hidden = !open;
+    document.querySelector(`.doc-chip[data-doc="${box.dataset.doc}"]`).classList.toggle('open', open);
+  }
+}
+
+for (const chip of document.querySelectorAll('.doc-chip')) {
+  const box = document.querySelector(`.doc[data-doc="${chip.dataset.doc}"]`);
+  chip.addEventListener('click', () => openDocPanel(box.hidden ? chip.dataset.doc : null));
+  chip.addEventListener('dragover', e => { e.preventDefault(); chip.classList.add('dragging'); });
+  chip.addEventListener('dragleave', () => chip.classList.remove('dragging'));
+  chip.addEventListener('drop', e => {
+    e.preventDefault();
+    chip.classList.remove('dragging');
+    openDocPanel(chip.dataset.doc);  // shows "Reading…" and the result
+    uploadFile(box, e.dataTransfer.files[0]);
+  });
+}
+
+function docError(box, message) {
+  const status = box.querySelector('.doc-status');
+  status.className = 'doc-status err';
+  status.textContent = message;
+  status.title = message;  // the bar is narrow: full message on hover
+  // Then go back to showing what's actually loaded (a failed upload keeps the old one).
+  clearTimeout(box._errTimer);
+  box._errTimer = setTimeout(loadProfile, 6000);
+}
+
+async function loadProfile() {
+  try { renderProfile(await (await fetch('/profile')).json()); } catch (_) {}
+}
+
+// body: FormData (file) or {text}; sends it, then shows the result.
+async function sendDoc(box, body) {
+  const status = box.querySelector('.doc-status');
+  status.className = 'doc-status';
+  status.textContent = 'Reading…';
+  try {
+    const r = await fetch('/profile/' + box.dataset.doc, body instanceof FormData
+      ? { method: 'POST', body }
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      docError(box, data.error || (r.status === 413 ? 'File too large (max 15 MB).' : 'Upload failed.'));
+      return false;
+    }
+    renderProfile(data);
+    if (data.truncated) box.querySelector('.doc-status').textContent += ' (trimmed)';
+    else setTimeout(() => { if (!box.classList.contains('pasting')) openDocPanel(null); }, 900);
+    return true;
+  } catch (_) {
+    docError(box, 'Server not reachable.');
+    return false;
+  }
+}
+
+// Result of an upload done by the Mac window's native file picker.
+window.nativeDocResult = (doc, result) => {
+  const box = document.querySelector(`.doc[data-doc="${doc}"]`);
+  if (!box) return;
+  const status = box.querySelector('.doc-status');
+  if (result.reading) { status.className = 'doc-status'; status.textContent = 'Reading…'; return; }
+  if (result.error) return docError(box, result.error);
+  renderProfile(result);
+  if (result.truncated) status.textContent += ' (trimmed)';
+  else setTimeout(() => openDocPanel(null), 900);
+};
+
+function uploadFile(box, file) {
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('file', file, file.name);
+  sendDoc(box, fd);
+}
+
+for (const box of document.querySelectorAll('.doc')) {
+  const input = box.querySelector('.doc-file');
+  const paste = box.querySelector('.doc-paste');
+  box.querySelector('.doc-upload').addEventListener('click', () => {
+    // Mac window: the native side shows the Open dialog and reads the file.
+    const pick = window.webkit?.messageHandlers?.pickFile;
+    if (pick) pick.postMessage(box.dataset.doc);
+    else input.click();
+  });
+  input.addEventListener('change', () => { uploadFile(box, input.files[0]); input.value = ''; });
+  const showPaste = (open) => {
+    paste.hidden = !open;
+    box.classList.toggle('pasting', open);
+    if (open) paste.querySelector('textarea').focus();
+  };
+  box.querySelector('.doc-paste-btn').addEventListener('click', () => showPaste(paste.hidden));
+  box.querySelector('.doc-paste-cancel').addEventListener('click', () => showPaste(false));
+  box.querySelector('.doc-paste-save').addEventListener('click', async () => {
+    const ta = paste.querySelector('textarea');
+    if (!ta.value.trim()) return ta.focus();
+    if (await sendDoc(box, { text: ta.value })) { ta.value = ''; showPaste(false); }
+  });
+  box.querySelector('.doc-clear').addEventListener('click', async () => {
+    try {
+      const r = await fetch('/profile/' + box.dataset.doc, { method: 'DELETE' });
+      renderProfile(await r.json());
+    } catch (_) { docError(box, 'Server not reachable.'); }
+  });
+  // Drop a file onto the CV / JD row.
+  box.addEventListener('dragover', e => { e.preventDefault(); box.classList.add('dragging'); });
+  box.addEventListener('dragleave', () => box.classList.remove('dragging'));
+  box.addEventListener('drop', e => {
+    e.preventDefault();
+    box.classList.remove('dragging');
+    uploadFile(box, e.dataTransfer.files[0]);
+  });
+}
+// A file dropped anywhere else would make the window navigate to it.
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => e.preventDefault());
+
+// ─── Boot ─────────────────────────────────────────────────────────────────────
+document.getElementById('settings-btn').addEventListener('click', toggleSettings);
+document.getElementById('history-btn').addEventListener('click', e => {
+  document.body.classList.toggle('show-history');
+  e.currentTarget.classList.toggle('on');
+});
+document.getElementById('save-btn').addEventListener('click', saveSettings);
+
+// Manual question input
+document.getElementById('ask-btn').addEventListener('click', askManual);
+document.getElementById('manual-q').addEventListener('keydown', e => {
+  if (e.key === 'Enter') askManual();
+});
+
+async function askManual() {
+  const input = document.getElementById('manual-q');
+  const q = input.value.trim();
+  if (!q) return;
+  input.value = '';
+  const r = await fetch('/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question: q }),
+  }).catch(() => null);
+  if (r && !r.ok) {
+    const j = await r.json().catch(() => ({}));
+    showBanner(j.error || 'Failed to queue question');
+  }
+}
+
+// List available Gemini models
+document.getElementById('list-models-btn').addEventListener('click', async () => {
+  const box = document.getElementById('models-list');
+  box.style.display = 'block';
+  box.textContent = 'Loading…';
+  try {
+    const r = await fetch('/api/models');
+    const j = await r.json();
+    if (j.error) { box.textContent = 'Error: ' + j.error; return; }
+    box.textContent = 'Available: ' + j.models.join(', ')
+      + (j.errors && j.errors.length ? ' — ' + j.errors.join('; ') : '');
+    const list = document.getElementById('model-options');  // offer them in the model boxes too
+    list.innerHTML = j.models.map(m => `<option value="${esc(m)}">`).join('');
+  } catch (e) {
+    box.textContent = 'Could not fetch models: ' + e.message;
+  }
+});
+
+// Event delegation for dynamically-created history rows
+document.getElementById('history-list').addEventListener('click', e => {
+  const row = e.target.closest('.history-q[data-idx]');
+  if (row) toggleHistory(Number(row.dataset.idx));
+});
+
+// ─── Manual tools ─────────────────────────────────────────────────────────────
+// Screenshot: one capture of the tab now, answered directly.
+// Screen / Listen: switch automatic screenshots and audio listening on or off.
+// Mic: record your answers. A saved setting, so it works before monitoring starts too.
+let controls = { listen: false, watch: false, capturing: false, mic: false, micAvailable: true };
+const toolShot = document.getElementById('tool-shot');
+const toolWatch = document.getElementById('tool-watch');
+const toolListen = document.getElementById('tool-listen');
+const toolMic = document.getElementById('tool-mic');
+
+function renderControls(c) {
+  controls = { listen: !!c.listen, watch: !!c.watch, capturing: !!c.capturing,
+               mic: !!c.mic, micAvailable: c.mic_available ?? controls.micAvailable };
+  const off = !controls.capturing;
+  const hint = 'Start monitoring a tab from the extension first';
+  for (const [btn, on] of [[toolWatch, controls.watch], [toolListen, controls.listen]]) {
+    btn.disabled = off;
+    btn.classList.toggle('on', !off && on);
+    btn.querySelector('.state').textContent = !off && on ? 'on' : 'off';
+  }
+  toolShot.disabled = off;
+  for (const btn of [toolShot, toolWatch, toolListen]) {
+    if (!btn.dataset.title) btn.dataset.title = btn.title;
+    btn.title = off ? hint : btn.dataset.title;
+  }
+  if (!toolMic.dataset.title) toolMic.dataset.title = toolMic.title;
+  toolMic.disabled = !controls.micAvailable;
+  toolMic.classList.toggle('on', controls.micAvailable && controls.mic);
+  toolMic.querySelector('.state').textContent = controls.micAvailable && controls.mic ? 'on' : 'off';
+  toolMic.title = !controls.micAvailable
+    ? 'Microphone recording needs sounddevice: pip install sounddevice, then restart the server'
+    : toolMic.dataset.title + (off && controls.mic ? ' — starts when monitoring starts' : '');
+}
+
+async function loadControls() {
+  try { renderControls(await (await fetch('/controls')).json()); } catch (_) {}
+}
+
+async function setControl(change) {
+  try {
+    const r = await fetch('/controls', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+    });
+    renderControls(await r.json());
+  } catch (_) { showBanner('Could not reach the server'); }
+}
+
+toolWatch.addEventListener('click', () => setControl({ watch: !controls.watch }));
+toolListen.addEventListener('click', () => setControl({ listen: !controls.listen }));
+toolMic.addEventListener('click', () => setControl({ mic: !controls.mic }));
+toolShot.addEventListener('click', async () => {
+  try {
+    const r = await fetch('/snapshot', { method: 'POST' });
+    if (!r.ok) { showBanner((await r.json().catch(() => ({}))).error || 'Screenshot failed'); return; }
+    toolShot.classList.add('flash');
+    setTimeout(() => toolShot.classList.remove('flash'), 600);
+  } catch (_) { showBanner('Could not reach the server'); }
+});
+
+// ─── Auto-size the Mac window to its content ────────────────────────────────
+// The native window grows to fit the answer (up to its maximum, then main
+// scrolls). Only the Mac window has this message handler; Chrome ignores it.
+// Two native backends report height differently: the Mac window listens on
+// window.webkit.messageHandlers.fit; the pywebview window exposes
+// window.pywebview.api.fit. A plain Chrome popup has neither and never starts.
+(function autoSize() {
+  function makeSender() {
+    if (window.webkit?.messageHandlers?.fit)
+      return h => window.webkit.messageHandlers.fit.postMessage(h);
+    if (window.pywebview?.api?.fit)
+      return h => { try { window.pywebview.api.fit(h); } catch (_) {} };
+    return null;
+  }
+
+  function init() {
+    const send = makeSender();
+    if (!send) return;
+    const main = document.querySelector('main');
+    let pending = false, lastSent = 0;
+
+    function contentHeight() {
+      // Height of everything outside <main>, plus what <main>'s content needs.
+      const chrome = window.innerHeight - main.clientHeight;
+      const style = getComputedStyle(main);
+      const pad = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      const items = [...main.children].filter(el => el.offsetParent !== null);
+      if (!items.length) return chrome + pad;
+      const top = items[0].getBoundingClientRect().top;
+      const bottom = Math.max(...items.map(el => el.getBoundingClientRect().bottom));
+      return Math.ceil(chrome + pad + (bottom - top));
+    }
+
+    function measure() {
+      pending = false;
+      const h = contentHeight();
+      if (Math.abs(h - lastSent) >= 4) { lastSent = h; send(h); }
+    }
+    const schedule = () => { if (!pending) { pending = true; requestAnimationFrame(measure); } };
+
+    new MutationObserver(schedule).observe(document.body,
+      { subtree: true, childList: true, characterData: true, attributes: true });
+    new ResizeObserver(schedule).observe(main);
+    window.addEventListener('resize', schedule);
+    schedule();
+  }
+
+  if (window.webkit?.messageHandlers?.fit) init();           // Mac: ready at load
+  else window.addEventListener('pywebviewready', init);       // pywebview: on bridge ready
+})();
+
+connect();
+</script>
+</body>
+</html>
